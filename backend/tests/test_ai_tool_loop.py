@@ -1748,3 +1748,61 @@ def test_an_inequality_check_compares_the_last_line_with_the_solution_set():
     assert verdict(half)["correct"] is False
     # Only the task, no work below it: nothing to compare.
     assert verdict("Решите неравенство 6^(2x) <= 1/36") is None
+
+
+def _linear(problem, locale="ru"):
+    return [step["text"] for step in ai_module._linear_equation_board_steps(problem, locale)]
+
+
+def test_a_linear_equation_is_worked_out_step_by_step():
+    assert _linear("Решите уравнение: 3x - 7 = 2x + 1") == [
+        "$$3x - 7 = 2x + 1$$",
+        "Перенесём слагаемые с x влево, числа вправо:",
+        "$$3 x- 2 x=1+7$$",
+        "Приведём подобные слагаемые:",
+        "$$x=8$$",
+        "Ответ: $$x=8$$",
+    ]
+
+
+def test_a_linear_equation_with_brackets_opens_them_first():
+    steps = _linear("Решите уравнение: 2(x - 3) = x + 4")
+    assert steps[0] == "$$2(x - 3) = x + 4$$"
+    assert steps[1:3] == ["Раскроем скобки:", "$$2 x-6=x+4$$"]
+    assert steps[-1] == "Ответ: $$x=10$$"
+
+
+def test_a_linear_equation_divides_or_multiplies_by_the_coefficient():
+    assert "Разделим обе части на (-3):" in _linear("Решите уравнение: -3x + 4 = 10")
+    assert _linear("Решите уравнение: -3x + 4 = 10")[-1] == "Ответ: $$x=-2$$"
+    halves = _linear("Решите уравнение: x/2 + 1 = 4")
+    assert "Умножим обе части на 2:" in halves
+    assert "$$x=3\\cdot2=6$$" in halves
+    thirds = _linear("Решите уравнение: -x/3 = 2")
+    assert "Умножим обе части на (-3):" in thirds
+    assert thirds[-1] == "Ответ: $$x=-6$$"
+    assert _linear("Solve: x/2 + 1 = 4", "en")[-1] == "Answer: $$x=6$$"
+
+
+def test_only_linear_equations_are_worked_out_by_the_backend():
+    for problem in (
+        "Решите уравнение: x^2 - 5x + 6 = 0",
+        "Решите уравнение: 2x + 1 = 2x + 1",
+        "Решите уравнение: sqrt(x + 1) = 3",
+        "Решите неравенство: 2x + 1 > 3",
+    ):
+        assert ai_module._linear_equation_board_steps(problem, "ru") is None, problem
+
+
+def test_the_board_gets_the_linear_working_without_asking_the_model(monkeypatch):
+    def no_model(**_):
+        raise AssertionError("the model must not be asked")
+
+    monkeypatch.setattr(ai_module, "OpenAI", no_model)
+    monkeypatch.setattr(ai_module, "get_openai_key", lambda: None)
+    monkeypatch.setattr(ai_module.settings, "ai_base_url", "http://localhost:11434/v1")
+    text, steps, _actions = ai_module.generate_board_response(
+        "solution", "Решите уравнение: 3x - 7 = 2x + 1", subject="algebra", include_actions=True
+    )
+    assert steps[-1] == {"text": "Ответ: $$x=8$$", "kind": "result"}
+    assert "3 x- 2 x=1+7" in text

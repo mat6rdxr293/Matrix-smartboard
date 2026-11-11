@@ -2041,6 +2041,117 @@ def _domain_failure_board_steps(
     ]
 
 
+_LINEAR_LABELS = {
+    "ru": {
+        "expand": "Раскроем скобки:",
+        "move": "Перенесём слагаемые с {x} влево, числа вправо:",
+        "collect": "Приведём подобные слагаемые:",
+        "divide": "Разделим обе части на {k}:",
+        "multiply": "Умножим обе части на {k}:",
+        "answer": "Ответ",
+        "any": "{x} — любое число",
+        "none": "решений нет",
+    },
+    "kk": {
+        "expand": "Жақшаларды ашамыз:",
+        "move": "{x} бар қосылғыштарды солға, сандарды оңға көшіреміз:",
+        "collect": "Ұқсас мүшелерді біріктіреміз:",
+        "divide": "Екі жағын да {k}-ға бөлеміз:",
+        "multiply": "Екі жағын да {k}-ға көбейтеміз:",
+        "answer": "Жауап",
+        "any": "{x} — кез келген сан",
+        "none": "шешімі жоқ",
+    },
+    "en": {
+        "expand": "Expand the brackets:",
+        "move": "Move the terms with {x} to the left and the numbers to the right:",
+        "collect": "Combine like terms:",
+        "divide": "Divide both sides by {k}:",
+        "multiply": "Multiply both sides by {k}:",
+        "answer": "Answer",
+        "any": "{x} is any number",
+        "none": "no solutions",
+    },
+}
+
+
+def _linear_equation_board_steps(problem: str, response_locale: str) -> list[dict[str, str]] | None:
+    """The working of a linear equation written out by the backend, as for a quadratic one.
+
+    The model, handed the computed root, wrote "move the terms, simplify, 8" with none of the
+    equations in between, which teaches the class nothing. Returns None for anything that is not
+    one linear equation in x with rational coefficients."""
+    found = _prerun_arguments(problem, "equation")
+    if not found or found[0] != "math_solve":
+        return None
+    try:
+        import sympy as sp
+
+        from .ai_tools import _relation
+
+        relation = _relation(found[1]["equation"])
+        x = sp.Symbol("x")
+        lhs, rhs = relation.lhs, relation.rhs
+        if (lhs.free_symbols | rhs.free_symbols) != {x}:
+            return None
+        lhs_expanded, rhs_expanded = sp.expand(lhs), sp.expand(rhs)
+        lhs_poly, rhs_poly = sp.Poly(lhs_expanded, x), sp.Poly(rhs_expanded, x)
+        if max(lhs_poly.degree(), rhs_poly.degree()) != 1:
+            return None
+        a1, b1 = lhs_poly.coeff_monomial(x), lhs_poly.coeff_monomial(1)
+        a2, b2 = rhs_poly.coeff_monomial(x), rhs_poly.coeff_monomial(1)
+        if not all(value.is_rational for value in (a1, b1, a2, b2)):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+
+    labels = _LINEAR_LABELS.get(response_locale, _LINEAR_LABELS["ru"])
+
+    def side(terms) -> str:
+        rendered = ""
+        for term in terms:
+            if term == 0:
+                continue
+            latex = sp.latex(term)
+            rendered += latex if not rendered or latex.startswith("-") else "+" + latex
+        return rendered or "0"
+
+    def equation(left, right) -> str:
+        return f"$${left}={right}$$"
+
+    # The equation as the class wrote it: sympy has already opened the brackets.
+    written = _TASK_WORDS_RE.sub("", _task_line(problem)).strip().rstrip(".;")
+    steps: list[dict[str, str]] = [{"text": f"$${written}$$", "kind": "math"}]
+    if "(" in written:
+        steps.append({"text": labels["expand"], "kind": "text"})
+        steps.append({"text": equation(side([a1 * x, b1]), side([a2 * x, b2])), "kind": "math"})
+    if a2 != 0 or b1 != 0:
+        steps.append({"text": labels["move"].format(x="x"), "kind": "text"})
+        steps.append({"text": equation(side([a1 * x, -a2 * x]), side([b2, -b1])), "kind": "math"})
+    k, c = a1 - a2, b2 - b1
+    if k == 0:
+        verdict = labels["any"].format(x="x") if c == 0 else labels["none"]
+        steps.append({"text": equation(side([0 * x]), side([c])), "kind": "math"})
+        steps.append({"text": f"{labels['answer']}: {verdict}", "kind": "result"})
+        return steps
+    if a2 != 0 or b1 != 0:
+        steps.append({"text": labels["collect"], "kind": "text"})
+        steps.append({"text": equation(side([k * x]), side([c])), "kind": "math"})
+    root = c / k
+    if k != 1 and k.q != 1:
+        # x/2 = 3: multiplied by 2, not divided by 1/2.
+        factor = 1 / k
+        steps.append({"text": labels["multiply"].format(k=sp.latex(factor) if factor > 0 else f"({sp.latex(factor)})"), "kind": "text"})
+        shown_factor = sp.latex(factor) if factor > 0 else f"\\left({sp.latex(factor)}\\right)"
+        steps.append({"text": f"$$x={sp.latex(c)}\\cdot{shown_factor}={sp.latex(root)}$$", "kind": "math"})
+    elif k != 1:
+        steps.append({"text": labels["divide"].format(k=sp.latex(k) if k > 0 else f"({sp.latex(k)})"), "kind": "text"})
+        division = f"x=\\frac{{{sp.latex(c)}}}{{{sp.latex(k)}}}"
+        steps.append({"text": f"$${division}={sp.latex(root)}$$" if sp.latex(root) != sp.latex(c) else f"$$x={sp.latex(root)}$$", "kind": "math"})
+    steps.append({"text": f"{labels['answer']}: $$x={sp.latex(root)}$$", "kind": "result"})
+    return steps
+
+
 def _verified_quadratic_board_steps(
     tool_trace: list[dict],
     response_locale: str,
@@ -4218,6 +4329,17 @@ def generate_board_solution(
         if include_actions:
             return combined_text, combined_steps, combined_actions
         return combined_text, combined_steps
+
+    if include_actions and _check_task_kind(problem, subject) == "equation":
+        linear_steps = _linear_equation_board_steps(problem, response_locale)
+        if linear_steps:
+            linear_text = "\n".join(f"{index + 1}. {step['text']}" for index, step in enumerate(linear_steps))
+            linear_actions = (
+                _fallback_visual_board_actions(problem, board_state)
+                if _is_visual_board_request(problem)
+                else []
+            )
+            return linear_text, linear_steps, linear_actions
 
     equation = _extract_quadratic_equation(problem)
     if include_actions and equation and _check_task_kind(problem, subject) == "equation":
