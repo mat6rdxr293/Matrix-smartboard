@@ -231,6 +231,31 @@ function Install-Python {
     }
 }
 
+# A server already installed here and answering: setting up a board against it must not install it
+# all over again (downloads, libraries, models). Updates go through the server settings.
+function Test-InstalledServer {
+    if ($env:MATRIX_FORCE_REINSTALL -eq "1") { return $false }
+    $python = Join-Path $AppDir ".venv\Scripts\python.exe"
+    $envFile = Join-Path $AppDir "backend\.env"
+    if (-not (Test-Path $python) -or -not (Test-Path $envFile)) { return $false }
+    if ($InstallOllama -and -not (Select-String -Path $envFile -Pattern '^AI_BASE_URL="?[^"\s]+' -Quiet)) {
+        # Local AI was asked for and this server was set up without it.
+        return $false
+    }
+    $check = "import ssl, sys, urllib.request`nctx = ssl.create_default_context()`nctx.check_hostname = False`nctx.verify_mode = ssl.CERT_NONE`ntry:`n    urllib.request.urlopen('https://127.0.0.1:$Port/api/status', context=ctx, timeout=5)`nexcept Exception:`n    sys.exit(1)"
+    $ErrorActionPreference = "Continue"
+    & $python -c $check 2>&1 | Out-Null
+    return $LASTEXITCODE -eq 0
+}
+
+if (Test-InstalledServer) {
+    Write-Step "[7/7] Matrix Smartboard is already installed and running on port $Port; nothing to reinstall"
+    Write-Output ""
+    Write-Output "Matrix Smartboard server is ready"
+    Write-Output "Port: $Port"
+    exit 0
+}
+
 Write-Step "[1/7] Checking Windows prerequisites"
 $Python = Find-Python
 if (-not $Python) {

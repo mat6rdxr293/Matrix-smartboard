@@ -22,6 +22,19 @@ if ! [[ "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
 fi
 
 
+# A server already installed here and answering: setting up a board against it must not install it
+# all over again (downloads, libraries, models). Updates go through the server settings.
+if [[ "${MATRIX_FORCE_REINSTALL:-0}" != "1" && -f "$APP_DIR/backend/.env" ]] \
+    && curl -fsk -m 5 "https://127.0.0.1:$PORT/api/status" >/dev/null 2>&1; then
+  if [[ "$INSTALL_OLLAMA" != "1" ]] || grep -Eq '^AI_BASE_URL="?[^"[:space:]]+' "$APP_DIR/backend/.env"; then
+    echo "[7/7] Matrix Smartboard is already installed and running on port $PORT; nothing to reinstall"
+    echo
+    echo "Matrix Smartboard server is ready"
+    echo "Port: $PORT"
+    exit 0
+  fi
+fi
+
 install_macos() {
   echo "[1/7] Checking macOS prerequisites"
   export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
