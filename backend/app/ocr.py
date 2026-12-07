@@ -831,6 +831,7 @@ def _request_ocr(
             model=settings.ocr_model,
             input=[{"role": "user", "content": content}],
             max_output_tokens=512,
+            **({"reasoning": {"effort": settings.ocr_reasoning_effort}} if settings.ocr_reasoning_effort else {}),
         )
         text = response.output_text
     return _normalize_ocr_text(text)

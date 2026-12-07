@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     ocr_model: str = Field(default="gpt-5.2", validation_alias="OCR_MODEL")
     ai_timeout_seconds: float = Field(default=90.0, validation_alias="AI_TIMEOUT_SECONDS")
     ai_reasoning_effort: str = Field(default="medium", validation_alias="AI_REASONING_EFFORT")
+    # Reading handwriting needs little reasoning; a higher effort only makes the board wait.
+    ocr_reasoning_effort: str = Field(default="low", validation_alias="OCR_REASONING_EFFORT")
     ai_tools_enabled: bool = Field(default=True, validation_alias="AI_TOOLS_ENABLED")
 
     rate_limit_per_minute: int = Field(default=30, validation_alias="RATE_LIMIT_PER_MINUTE")
