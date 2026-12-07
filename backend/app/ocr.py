@@ -4,6 +4,7 @@ import base64
 import io
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 from openai import OpenAI
@@ -666,7 +667,7 @@ def _audit_math_lines(
     if len(lines) != len(crops):
         return text
 
-    for index, ((crop, fragment_count), current) in enumerate(zip(crops, lines)):
+    def audit_line(crop: bytes, fragment_count: int, current: str) -> str:
         candidate = current
 
         # Detached vertical fragments are characteristic of handwritten
@@ -702,10 +703,23 @@ def _audit_math_lines(
                 pass
 
         candidate = _verify_zero_tends_to(client, candidate, crop, base_url)
-        candidate = _verify_trailing_numeric_rhs(client, candidate, crop, base_url)
-        lines[index] = candidate
+        return _verify_trailing_numeric_rhs(client, candidate, crop, base_url)
+
+    jobs = [(crop, fragment_count, current) for (crop, fragment_count), current in zip(crops, lines)]
+    if _parallel_requests(base_url) and len(jobs) > 1:
+        # A cloud model answers each row on its own; asking for all rows at once keeps the
+        # board's wait at one row's time instead of the sum of them.
+        with ThreadPoolExecutor(max_workers=min(8, len(jobs))) as pool:
+            lines = list(pool.map(lambda job: audit_line(*job), jobs))
+    else:
+        lines = [audit_line(*job) for job in jobs]
 
     return "\n".join(lines)
+
+
+def _parallel_requests(base_url: str | None) -> bool:
+    # A local model serves one request at a time, so parallel requests there only queue up.
+    return not base_url
 
 
 def _data_url(image_bytes: bytes) -> str:
@@ -1044,16 +1058,36 @@ def _ocr_image(
     errors: list[str] = []
     math_mode = False
 
+    readings = None
+    if _parallel_requests(base_url):
+        # The readings are independent views of the same image: a cloud model reads them all at
+        # once. A reading the loop below does not need is simply left unused.
+        pool = ThreadPoolExecutor(max_workers=len(_OCR_PROMPTS))
+        readings = [
+            pool.submit(
+                _request_ocr,
+                client,
+                prompt=prompt,
+                image_bytes=variants[min(attempt, len(variants) - 1)],
+                base_url=base_url,
+            )
+            for attempt, prompt in enumerate(_OCR_PROMPTS)
+        ]
+        pool.shutdown(wait=False)
+
     for attempt, prompt in enumerate(_OCR_PROMPTS):
         emit(18 + attempt * 16, "recognizing", attempt, len(_OCR_PROMPTS))
         image_bytes = variants[min(attempt, len(variants) - 1)]
         try:
-            candidate = _request_ocr(
-                client,
-                prompt=prompt,
-                image_bytes=image_bytes,
-                base_url=base_url,
-            )
+            if readings is not None:
+                candidate = readings[attempt].result()
+            else:
+                candidate = _request_ocr(
+                    client,
+                    prompt=prompt,
+                    image_bytes=image_bytes,
+                    base_url=base_url,
+                )
             if not _usable_ocr_text(candidate):
                 errors.append(candidate or "empty response")
                 continue
